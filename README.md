@@ -1,76 +1,54 @@
 # Card Styler — Anki Add-on
 
-Manually pick and apply card styling (CSS) themes for your note types —
-no need to pull new styling online. Choose a style, choose a note type (or
-all of them), and apply. Undo is built in.
+Pick and apply card styling (CSS) for your note types, see it on your own
+cards first, and undo it if you change your mind.
 
 ## Features
 
-- **Your styles only**: the add-on ships with no themes — the list contains
-  the `.css` styles from your collection's styles folder. Add your own with
-  *Add custom style…* and pick any `.css` file.
-- **Note-type multi-select**: **All note types** is checked by default;
-  uncheck it and tick individual checkboxes to pick note types one-by-one.
-- **Counted applied badges**: a style already in use gets a green
-  **applied** badge. When it covers only some of the targeted note types
-  the badge shows the count — e.g. **applied 6/8** means it's on 6 of your
-  8 note types. **Click a badge** to see exactly which note types it's
-  applied to. Your auto-captured original stylings are sorted to the
-  **top** of the list with an amber **original** badge.
-- **Image Occlusion is excluded**: image-occlusion note types are skipped
-  everywhere — they never appear in the note-type picker and are never
-  restyled, even with **All note types** checked.
-- **Rendered card preview**: the preview pane shows a sample card styled
-  with the selected theme (not just raw CSS). It **defaults to your Anki
-  night-mode setting** — dark when Anki is in night mode. The toggle button
-  shows the mode currently previewed (**Light mode** / **Night mode**) —
-  click it to switch. Use **View CSS** to see the raw stylesheet text instead.
-- **Cohesive modern look**: the whole dialog shares one styling — rounded
-  panels for the style list and preview, matching buttons and dropdowns,
-  and a blue-accent **Apply** button.
-- **Apply to one or all note types**, in two modes:
-  - *Replace existing styling* — the note type's styling becomes exactly
-    the chosen style.
-  - *Append to existing styling* — the chosen style is added after your
-    current styling.
-- **Live preview** of the selected style's CSS, plus a **selected-style
-  indicator** showing exactly which style is picked.
-- **Your original styling is backed up automatically**: the first time the
-  dialog opens, the styling your note types currently use is saved as
-  custom styles named *"<note type> styling"* — even if you styled them
-  outside this add-on. Note types sharing the same styling produce **one**
-  style, not one per note type. These backups are **never overwritten**
-  and are listed at the top of the style list with an **original** badge,
-  so you can always return to your original styling no matter what you
-  apply afterwards.
-- **Undo last apply** — the previous styling of each note type is backed
-  up automatically and can be restored.
+- **Three views** — switch at the top left; your choice is remembered.
+  - *Gallery*: thumbnails in each style's own colors.
+  - *List*: a slim list with the largest preview.
+  - *Note types*: shows the style each note type uses now, and restyles
+    one note type at a time.
+- **Preview on your own cards** — a random set from the chosen note types.
+  Step through with **‹ ›**, or press **Shuffle** for another set. Switch
+  between front and back, light and dark, or the raw CSS. Note types
+  without cards show a sample card.
+- **Manage styles** — star, rename, duplicate or delete a style with the
+  **☆** and **⋯** buttons, or by right-clicking it. Starred styles are
+  listed first. Deleted styles go to the recycle bin.
+- **See what's in use** — each style shows how many of your note types use
+  it; hover over it for their names.
+- **Replace or add after** — make a note type's styling exactly the chosen
+  style, or add the style after its current styling.
+- **Mismatch warning** — a note beside **Apply** says when a style may not
+  fit: it would drop rules a note type's cards rely on, or it is written for
+  a layout the templates don't have. Click it for details. It's a hint and
+  never blocks you.
+- **Undo last apply** — reverts the most recent apply on every note type it
+  changed, up to 20 applies back. Note types you edited since are left
+  alone. Applies also appear in Anki's own **Edit → Undo**.
+- **Original styling is kept** — the first time the add-on sees a note type,
+  its styling is saved as *"<note type> styling"*, marked **Original**. Note
+  types with the same styling share one.
+- **Image Occlusion is excluded** — those note types are never restyled.
+
+The add-on ships with no styles of its own: add any `.css` file with
+**+ Add style**.
 
 ## Installation
 
-1. Open `anki_card_styler.ankiaddon` (in this folder).
-2. In Anki, go to **Tools → Add-ons** and click **Install from file…**.
-3. Pick the `.ankiaddon` file and restart Anki.
+1. In Anki, go to **Tools → Add-ons** and click **Install from file…**.
+2. Pick `anki_card_styler.ankiaddon` and restart Anki.
 
 ## Usage
 
-1. In Anki, go to **Tools → Card Styler…**.
-2. Pick note types: **All note types** is checked by default — uncheck it
-   and tick individual checkboxes to select them one-by-one.
-3. Pick a style from the list — the preview pane shows a sample card with
-   that style applied, defaulting to light or dark based on your Anki
-   night-mode setting. The toggle button shows the mode currently previewed
-   (**Light mode** / **Night mode**) — click it to switch; **View CSS**
-   shows the raw stylesheet text instead.
-4. Choose **Replace** or **Append**, then click **Apply styling**.
-5. Changed your mind? **Undo last apply** restores the previous styling.
+1. Go to **Tools → Card Styler…** and pick a style.
+2. Choose the note types at the bottom (all are ticked at first).
+3. Click **Apply**.
 
 ## Where your files live
 
-- Custom styles and styling backups are stored **next to your collection
-  file** (in your Anki profile folder), under `card_styler_styles\` —
-  *not* inside the add-on folder, so they survive add-on upgrades.
-- Click **Open styles folder** in the dialog to browse that folder
-  directly and drop in `.css` files yourself.
-
-
+Styles and backups are stored next to your collection, in your Anki profile
+folder under `card_styler_styles`, so they survive add-on upgrades. **Open
+folder** shows the styles; you can also drop `.css` files in there.
