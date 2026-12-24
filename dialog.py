@@ -185,6 +185,25 @@ def star_icon(filled):
     return QIcon(pixmap)
 
 
+def external_icon():
+    """A box with an arrow leaving it: this opens outside Anki."""
+    pixmap = QPixmap(64, 48)  # the extra width is a gap after the text
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.translate(16, 0)
+    p.setPen(QPen(QColor(theme()["muted"]), 4.5, Qt.PenStyle.SolidLine,
+                  Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    for points in (((22, 11), (8, 11), (8, 40), (37, 40), (37, 26)),  # box
+                   ((22, 26), (41, 7)), ((29, 7), (41, 7), (41, 19))):  # arrow
+        path = QPainterPath(QPointF(*points[0]))
+        for point in points[1:]:
+            path.lineTo(QPointF(*point))
+        p.drawPath(path)
+    p.end()
+    return QIcon(pixmap)
+
+
 # --------------------------------------------------------------------------
 # Lists: one model of styles, painted as tiles or as rows
 # --------------------------------------------------------------------------
@@ -849,15 +868,18 @@ class CardStylerDialog(QDialog):
         label = QLabel("Found a problem or have an idea?")
         label.setObjectName("muted")
         self.email_btn = QPushButton("Email me")
-        self.email_btn.setToolTip(EMAIL)
+        self.email_btn.setToolTip(f"Opens your email app: {EMAIL}")
         qconnect(self.email_btn.clicked,
                  lambda: self._open_link(f"mailto:{EMAIL}?subject=Card%20Styler", EMAIL))
         self.github_btn = QPushButton("Post an issue on GitHub")
-        self.github_btn.setToolTip(ISSUES_URL)
+        self.github_btn.setToolTip(f"Opens your browser: {ISSUES_URL}")
         qconnect(self.github_btn.clicked, lambda: self._open_link(ISSUES_URL, ISSUES_URL))
         row.addWidget(label)
-        row.addWidget(self.email_btn)
-        row.addWidget(self.github_btn)
+        for b in (self.email_btn, self.github_btn):
+            b.setIcon(external_icon())
+            b.setIconSize(QSize(18, 13))
+            b.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # icon after the text
+            row.addWidget(b)
         row.addStretch(1)
         return row
 
