@@ -2,6 +2,6 @@
   "package": "anki_card_styler",
   "name": "Card Styler",
   "label": "Card Styler",
-  "description": "Manually pick and apply card styling (CSS) themes for your note types. Ships with 14 modern themes from anki-prettify-2.0 and lets you add your own custom styles — no online updates required.",
+  "description": "Manually pick and apply card styling (CSS) themes for your note types. Add your own .css styles, preview them, and undo any change.",
   "id": 130820261221
 }

@@ -1,230 +1,432 @@
 # Headless smoke test for the Card Styler add-on (not shipped).
-# Runs the real add-on code against fake Anki objects, offscreen.
+# Runs the real add-on code offscreen: real temporary collection, fake main window.
+import importlib.util
 import os
 import sys
+import tempfile
 import types
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
-sys.path.insert(0, r"C:\Users\onion\AppData\Local\Programs\Anki\app_packages")
+sys.path.insert(0, os.path.expandvars(r"%LOCALAPPDATA%\Programs\Anki\app_packages"))
 
 from PyQt6 import QtCore, QtGui, QtWidgets
-from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWebEngineCore import QWebEngineUrlSchemeHandler
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from anki.collection import Collection
 
-from PyQt6.QtWidgets import QApplication
-app = QApplication([])  # must exist before any widget is created
+app = QtWidgets.QApplication([])
 
-# ---- fake aqt modules ----------------------------------------------------
-aqt = types.ModuleType("aqt")
+# ---- a real Anki collection in a temp folder (never the user's own) --------
+col = Collection(os.path.join(tempfile.mkdtemp(), "collection.anki2"))
+WHITE = ".card { background-color: #fff; }"
 
-class FakeModels:
-    def __init__(self):
-        self._models = {
-            "Basic": {"css": ".card { background-color: #fff; }"},
-            "Basic 2": {"css": ".card { background-color: #fff; }"},  # same styling
-            "Image Occlusion: Basic": {"css": ".card { color: red; }"},
-        }
-    def all_names(self):
-        return list(self._models.keys())
-    def by_name(self, name):
-        return self._models.get(name)
-    def save(self, model):
-        pass
 
-import tempfile
-class FakeCol:
-    path = os.path.join(tempfile.mkdtemp(), "collection.anki2")
-    models = FakeModels()
+def css_of(name):
+    return col.models.by_name(name)["css"]
 
-class FakeAddonManager:
-    def getConfig(self, name):
-        return {"last_style": ""}
-    def writeConfig(self, name, cfg):
-        pass
 
-class FakeMenu:
-    def addAction(self, action):
-        print("menu action added:", action.text())
+def set_css(name, css):
+    m = dict(col.models.by_name(name))
+    m["css"] = css
+    col.models.update_dict(m)
 
-class FakeMw(QtWidgets.QWidget):  # real Anki mw is a QObject, so must the fake
+
+def add_note(note_type, front):
+    note = col.new_note(col.models.by_name(note_type))
+    note.fields[0] = front
+    col.add_note(note, 1)
+
+
+for nt in col.models.all_names_and_ids():
+    if nt.name not in ("Basic", "Basic (and reversed card)", "Image Occlusion"):
+        col.models.remove(nt.id)
+for old, new in (("Basic (and reversed card)", "Basic 2"), ("Image Occlusion", "Bildverdeckung")):
+    m = col.models.by_name(old)
+    m["name"] = new  # a renamed IO type must still be recognised
+    col.models.update_dict(m)
+for nt in ("Basic", "Basic 2"):
+    set_css(nt, WHITE)
+
+# ---- fake aqt ---------------------------------------------------------------
+config = {}
+messages = []
+
+
+class FakeMw(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
-        self.col = FakeCol()
-        self.addonManager = FakeAddonManager()
-        self.form = types.SimpleNamespace(menuTools=FakeMenu())
-        self.night_mode = True  # preview should default to dark in this fake
+        self.col = col
+        self.addonManager = types.SimpleNamespace(
+            getConfig=lambda name: dict(config),
+            writeConfig=lambda name, data: config.update(data))
+        self.form = types.SimpleNamespace(menuTools=QtWidgets.QMenu())
+        self.reviewer = types.SimpleNamespace(revHtml=lambda: "")
+        self.resets = 0
 
+    def reset(self):
+        self.resets += 1
+
+    def prepare_card_text_for_display(self, text):
+        return text
+
+
+class FakeWeb(QtWidgets.QWidget):
+    last = ""
+
+    def set_bridge_command(self, func, context):
+        pass
+
+    def stdHtml(self, *a, **k):
+        pass
+
+    def eval(self, js):
+        self.last = js
+
+    def cleanup(self):
+        pass
+
+
+def module(name, **attrs):
+    m = types.ModuleType(name)
+    vars(m).update(attrs)
+    sys.modules[name] = m
+    return m
+
+
+theme_manager = types.SimpleNamespace(
+    night_mode=True,
+    body_classes_for_card_ord=lambda n, dark: f"card card{n + 1}" + " nightMode night_mode" * dark)
 mw = FakeMw()
-aqt.mw = mw
-
-utils = types.ModuleType("aqt.utils")
-def qconnect(signal, slot):
-    signal.connect(slot)
-def showInfo(msg, *a, **k):
-    print("showInfo:", msg.replace("\n", " | "))
-def showWarning(msg, *a, **k):
-    print("showWarning:", msg.replace("\n", " | "))
-utils.qconnect = qconnect
-utils.showInfo = showInfo
-utils.showWarning = showWarning
-aqt.utils = utils
-
-qtmod = types.ModuleType("aqt.qt")
+module("aqt", mw=mw)
+module("aqt.theme", theme_manager=theme_manager)
+module("aqt.webview", AnkiWebView=FakeWeb)
+module("aqt.sound", play_clicked_audio=None,
+       av_player=types.SimpleNamespace(stop_and_clear_queue=lambda: None))
+utils = module(
+    "aqt.utils",
+    qconnect=lambda signal, slot: signal.connect(slot),
+    showWarning=lambda msg, **k: messages.append(msg),
+    tooltip=lambda msg, **k: messages.append(msg),
+    askUser=lambda msg, **k: True,
+    getText=None,
+    saveGeom=lambda *a: None,
+    restoreGeom=lambda w, key, default_size: w.resize(*default_size))
+qt = module("aqt.qt")
 for src in (QtCore, QtGui, QtWidgets):
     for name in dir(src):
-        setattr(qtmod, name, getattr(src, name))
-qtmod.QWebEngineView = QWebEngineView
-aqt.qt = qtmod
-sys.modules["aqt"] = aqt
-sys.modules["aqt.utils"] = utils
-sys.modules["aqt.qt"] = qtmod
+        setattr(qt, name, getattr(src, name))
 
-# ---- import the add-on ---------------------------------------------------
-import importlib.util
+# ---- import the add-on --------------------------------------------------------
+here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location(
-    "anki_card_styler",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "__init__.py"),
-)
+    "anki_card_styler", os.path.join(here, "__init__.py"), submodule_search_locations=[here])
 addon = importlib.util.module_from_spec(spec)
+sys.modules["anki_card_styler"] = addon
 spec.loader.exec_module(addon)
-print("add-on module imported OK")
+from anki_card_styler import core, dialog
 
-# ---- exercise the dialog --------------------------------------------------
+core.send2trash = os.remove  # don't fill the real recycle bin
+cdir = core.custom_style_dir()
 
-# --- isolate: paint the badge list widget alone ---------------------------
-plain = QtWidgets.QListWidget()
-plain.addItem("control")
-pix = plain.grab()
-print("plain list painted OK (control)")
 
-cdir = addon.custom_style_dir()  # temp dir next to the fake collection
-lst = addon.StyledStyleList()
-fired = []
-lst.selectionChanged.connect(lambda: fired.append(True))
-lst.set_styles([("alpha", os.path.join(cdir, "a.css"), "custom"),
-                ("beta", os.path.join(cdir, "b.css"), "original"),
-                ("gamma", os.path.join(cdir, "g.css"), "custom")])
-lst.select_row(1)
-print("row selected, signal fired:", len(fired) > 0)
+def write(name, css):
+    with open(os.path.join(cdir, name), "w", encoding="utf-8") as f:
+        f.write(css)
 
-# simulate a real mouse click on a row (catches click-wiring bugs)
-from PyQt6.QtTest import QTest
-from PyQt6.QtCore import Qt
-QTest.mouseClick(lst._rows[2], Qt.MouseButton.LeftButton)
-print("click on row 2 -> current index:", lst.current_index())
-assert lst.current_index() == 2, "row click did not select row 2"
-lst.mark_applied_many({os.path.join(cdir, "b.css"): (1, ["beta"])}, 1)
-pix = lst.grab()
-print("style list painted OK")
-print("path_at(1):", lst.path_at(1), "| current:", lst.current_index())
 
-# The offscreen test harness can't handle a real QWebEngineView (hiding it
-# aborts the process); its setHtml path was verified separately and works.
-# Use a plain widget as the render view for the remaining flows.
-addon.QWebEngineView = QtWidgets.QTextEdit
-dlg = addon.CardStylerDialog(mw)
-print("dialog constructed OK")
+def names():
+    return [s.name for s in core.all_styles()]
 
-# image occlusion must be excluded from the note type list and from targets
-nt_names = dlg.nt_list.note_type_names()
-assert "Image Occlusion: Basic" not in nt_names, "IO note type leaked into picker"
-assert "Image Occlusion: Basic" not in dlg.target_note_types(), "IO note type in all-targets"
-print("image occlusion excluded OK")
 
-# default state: 'All note types' checked -> targets everything (minus IO)
-assert dlg.nt_list._all_check.isChecked(), "All note types should default to on"
-assert dlg.target_note_types() == ["Basic", "Basic 2"], dlg.target_note_types()
-print("all-note-types default OK")
+def pick(name):
+    dlg.select_path(next(s.path for s in dlg._styles if s.name == name))
+    dlg._update_header()
 
-# Basic + Basic 2 share styling -> exactly ONE captured custom style
-styles_now = addon.all_styles()
-assert len(styles_now) == 1, f"dedupe failed: {styles_now}"
-print("dedupe of identical stylings OK:", styles_now[0][0])
 
-# captured styles are tracked as 'original' in the manifest
-assert styles_now[0][2] == "original", f"missing original tag: {styles_now}"
-assert addon.load_originals(), "originals manifest empty"
-print("original manifest OK:", addon.load_originals())
+def run():
+    global dlg
+    # upgrading: a style captured before the manifest existed is recognised
+    write("Basic 2 styling.css", ".card { color: blue; }")
+    dlg = dialog.CardStylerDialog(mw)
+    assert names() == ["Basic 2 styling", "Basic styling"], names()
+    assert all(s.original for s in core.all_styles())
+    assert dlg.targets() == ["Basic", "Basic 2"], "IO type leaked, or not all by default"
+    print("originals + targets OK")
 
-# force painting (exercises StyledStyleList.paintEvent)
-pix = dlg.grab()
-print("dialog painted OK")
+    # ---- views ----
+    write("nord.css", ".card { background-color: #ececec; --card-bg: #fff; }"
+                      ".card.night_mode { background-color: #242933; --card-bg: #2e3440;"
+                      " --cloze-fg: #88c0d0 }")
+    write("zebra.css", ".card { color: red; }")
+    dlg.refresh()
+    for key, _label in dialog.VIEWS:
+        dlg.view_switch.choose(key)
+        dlg.show()
+        app.processEvents()
+        assert not dlg.grab().isNull() and config.get("view", "gallery") == key
+    assert len(dlg.targets()) == 1 and dlg.types.isVisible() and dlg.list.isVisible() and not dlg.targets_btn.isVisible()
+    second = dlg.types.visualRect(dlg.types_model.index(1)).center()
+    QTest.mouseClick(dlg.types.viewport(), Qt.MouseButton.LeftButton, pos=second)
+    assert dlg.targets() == ["Basic 2"] and dlg.apply_btn.text() == "Apply to Basic 2"
+    dlg.view_switch.choose("gallery")
+    app.processEvents()
+    row = names().index("zebra")
+    spot = dlg.gallery.visualRect(dlg.model.index(row)).center()
+    QTest.mouseClick(dlg.gallery.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    assert dlg.current_style().name == "zebra"
+    assert dlg.list.currentIndex().data() == "zebra", "views don't share the selection"
+    assert dlg.targets() == ["Basic", "Basic 2"]
+    # a view saved by an earlier version that no longer exists
+    config["view"] = "list"
+    other = dialog.CardStylerDialog(mw)
+    assert other.view() == "gallery"
+    other.done(0)
+    print("view switching OK")
 
-# exercise preview paths
-print("render_view type:", type(dlg.render_view).__name__)
-# preview defaults to the user's Anki night-mode setting (fake: night_mode=True)
-assert dlg.dark_btn.isChecked(), "preview should default to dark when Anki is in night mode"
-assert dlg.dark_btn.text() == "Night mode", "dark label wrong"
-print("night-mode default OK")
-# dark sample sits on a dark page background
-html_dark = addon.build_sample_html(".card{}", dark=True)
-assert "night_mode" in html_dark and "#111111" in html_dark, "dark page bg missing"
-html_light = addon.build_sample_html(".card{}", dark=False)
-assert "#111111" not in html_light, "light sample got dark bg"
-print("dark/light sample html OK")
-dlg.dark_btn.setChecked(False)
-print("back to light, label:", dlg.dark_btn.text())
-assert dlg.dark_btn.text() == "Light mode", "light label wrong"
-dlg.dark_btn.setChecked(True)
+    opened = []
+    dialog.QDesktopServices = types.SimpleNamespace(
+        openUrl=lambda url: opened.append(url.toString()) or len(opened) < 3)
+    dlg.email_btn.click()
+    dlg.github_btn.click()
+    assert opened[0].startswith("mailto:graves4336@fastmail.com") and opened[1] == dialog.ISSUES_URL
+    dlg.email_btn.click()  # no mail app: show the address instead
+    assert dialog.EMAIL in messages[-1]
+    print("feedback buttons OK")
 
-print("toggling css view...")
-dlg.css_btn.setChecked(True)
-print("css toggled OK")
-print("dark/css toggles OK")
+    # searching hides rows without losing the selected style
+    dlg.search.setText("NOR")
+    assert [s.name for s in dlg.model.items] == ["nord"]
+    assert dlg.current_style().name == "zebra"
+    dlg.search.clear()
+    assert dlg.list.currentIndex().data() == "zebra"
+    print("search OK")
 
-# add a fake custom style file and refresh
-cdir = addon.custom_style_dir()
-with open(os.path.join(cdir, "zz_custom.css"), "w") as f:
-    f.write(".card { color: red; }")
-# backfill case: a style captured by an older version (pre-manifest) named
-# exactly like a note type's capture pattern must get the original tag
-with open(os.path.join(cdir, "Basic 2 styling.css"), "w") as f:
-    f.write(".card { color: blue; }")
-dlg.refresh()
-print("refresh with custom style OK")
-pix = dlg.grab()
-print("repainted OK")
+    # ---- preview ----
+    pv = dlg.preview
+    pv.render_now()
+    assert "capital of" in pv.web.last and pv.info.text() == "Sample card"
+    assert "nightMode" in pv.web.last and "color: red" in pv.web.last
+    for i in range(3):
+        add_note("Basic", f"my question {i}")
+    pv.shuffle()
+    pv.render_now()
+    assert "my question" in pv.web.last and pv.info.text() == "Your cards · 1 of 3"
+    assert ">Basic</span>" in pv.web.last, "note type isn't named with several selected"
+    before = pv.web.last
+    pv.next_btn.click()
+    pv.render_now()
+    assert pv.web.last != before and "2 of 3" in pv.info.text()
+    dlg.picker.select(["Basic 2"])
+    pv.render_now()
+    assert pv.info.text() == "Sample card", "should fall back when a type has no cards"
+    dlg.picker.select(["Basic", "Basic 2"])
+    dlg.picker.select(["Basic"])
+    pv.render_now()
+    assert "my question" in pv.web.last and ">Basic</span>" not in pv.web.last
+    dlg.picker.select(["Basic", "Basic 2"])
+    ids = list(pv._ids)
+    col.remove_notes([col.get_card(ids[0]).nid])  # a card deleted meanwhile is skipped
+    pv.render_now()
+    assert "of 2" in pv.info.text()
+    dlg.shade.choose("light")
+    pv.render_now()
+    assert "nightMode" not in pv.web.last
+    dlg.set_append(True)
+    pv.render_now()
+    assert "#fff" in pv.web.last and "color: red" in pv.web.last
+    dlg.set_append(False)
+    assert core.style_palette(core.read_style(os.path.join(cdir, "nord.css")), True) == {
+        "page": (36, 41, 51), "card": (46, 52, 64), "text": (235, 235, 235),
+        "a": (136, 192, 208), "b": (235, 235, 235)}
+    print("preview OK")
 
-# originals sort to the top, customs after; original chip visible, applied hidden
-ordered = dlg._styles
-sources = [s[2] for s in ordered]
-assert sources[0] == "original", f"original not first: {ordered}"
-assert sources[-1] == "custom", f"custom not last: {ordered}"
-assert sources.count("original") == 2, f"backfill missed: {ordered}"
-assert ordered[0][0].startswith("Basic"), "original should be the captured style"
-row_orig = dlg.style_list._rows[0]
-assert not row_orig._chip_original.isHidden(), "original chip hidden on original row"
-row_custom = dlg.style_list._rows[-1]
-assert row_custom._chip_original.isHidden(), "custom row shows original chip"
-print("sorting + badges + backfill OK:", sources)
+    # ---- managing styles ----
+    pick("zebra")
+    dlg.toggle_favourite()
+    assert names()[0] == "zebra" and core.all_styles()[0].favourite
+    dialog.getText = lambda *a, **k: ("Zebra: two", 1)
+    dlg.rename_style()
+    assert names()[0] == "Zebra_ two" and core.all_styles()[0].favourite, "rename lost the star"
+    assert dlg.current_style().name == "Zebra_ two"
+    dialog.getText = lambda *a, **k: ("nord", 1)
+    dlg.rename_style()
+    assert "already" in messages[-1] and "Zebra_ two" in names()
+    dlg.duplicate_style()
+    assert dlg.current_style().name == "Zebra_ two copy" and not dlg.current_style().favourite
+    dlg.delete_style()
+    assert "Zebra_ two copy" not in names() and dlg.current_style()
+    pick("Basic 2 styling")
+    dialog.getText = lambda *a, **k: ("My look", 1)
+    dlg.rename_style()
+    assert next(s for s in core.all_styles() if s.name == "My look").original
+    assert "Basic 2 styling" not in names(), "a renamed original was captured again"
+    assert len(dlg.style_menu().actions()) == 6
+    print("favourite, rename, duplicate, delete OK")
 
-# multi-select: ticking one box turns 'All note types' off and targets just it
-dlg.nt_list._checks["Basic"].setChecked(True)
-assert not dlg.nt_list._all_check.isChecked(), "All should turn off on individual pick"
-assert dlg.target_note_types() == ["Basic"], dlg.target_note_types()
-print("multi-select OK")
+    # ---- apply / undo ----
+    set_css("Basic", ".card { color: green; }")
+    dlg.refresh()
+    usage = dlg._usage[next(s.path for s in dlg._styles if s.name == "Basic styling")]
+    assert usage == ["Basic 2"]
+    dlg.picker.select(["Basic"])
+    pick("Basic styling")
+    dlg.apply()
+    assert css_of("Basic") == WHITE and css_of("Basic 2") == WHITE and mw.resets == 1
+    dlg.apply()  # again: changes nothing and must not eat the undo step
+    assert len(core.load_history()) == 1
+    # undo covers the note types of the last apply, whatever is ticked now
+    dlg.picker.select(["Basic 2"])
+    dlg.undo_last_apply()
+    assert css_of("Basic") == ".card { color: green; }"
+    assert not dlg.undo_btn.isEnabled()
 
-# counted badge: style on 1 of the 2 targeted note types shows 'applied 1/2'
-mw.col.models._models["Basic"]["css"] = ".card { color: green; }"
-dlg.nt_list.select(["Basic", "Basic 2"])
-assert dlg.target_note_types() == ["Basic", "Basic 2"], dlg.target_note_types()
-dlg.update_applied_badges()
-idx = next(i for i, (n, _p, _s) in enumerate(dlg._styles) if n == "Basic styling")
-row0 = dlg.style_list._rows[idx]  # matches Basic 2 only (Basic is now green)
-assert not row0._chip_applied.isHidden(), "applied badge missing"
-assert row0._chip_applied.text() == "applied 1/2", row0._chip_applied.text()
-assert dlg.style_list.applied_names(idx) == ["Basic 2"], dlg.style_list.applied_names(idx)
-print("counted applied badge OK:", row0._chip_applied.text())
+    # several applies undo one at a time, newest first
+    dlg.picker.select(["Basic", "Basic 2"])
+    start = css_of("Basic"), css_of("Basic 2")
+    pick("nord")
+    dlg.apply()
+    mid = css_of("Basic")
+    dlg.set_append(True)
+    pick("My look")
+    dlg.apply()
+    assert core.SEPARATOR in css_of("Basic")
+    assert dlg.status_of(dlg.current_style())[0] == "On all note types"
+    count = len(names())
+    dlg.refresh()
+    assert len(names()) == count, "applied styling captured as an original"
+    dlg.undo_last_apply()
+    assert css_of("Basic") == mid
+    dlg.undo_last_apply()
+    assert (css_of("Basic"), css_of("Basic 2")) == start
 
-# apply flow (single type via checkbox selection)
-dlg.nt_list.select(["Basic"])
-dlg.style_list.select_by_name("Basic styling")
-dlg.apply()
-print("apply flow OK")
-pix = dlg.grab()
-print("repainted after apply OK")
+    # styling edited after an apply survives undo; Anki's own undo works too
+    dlg.set_append(False)
+    pick("nord")
+    dlg.apply()
+    col.undo()
+    assert (css_of("Basic"), css_of("Basic 2")) == start, "not a single Anki undo entry"
+    dlg.undo_last_apply()
+    assert "already been undone" in messages[-1]
+    dlg.apply()
+    set_css("Basic", "/* mine */")
+    dlg.undo_last_apply()
+    assert css_of("Basic") == "/* mine */" and css_of("Basic 2") == start[1]
 
-dlg.undo_last_apply()
-print("undo flow OK")
+    # nothing changes when the backup can't be written
+    real = core.save_history
 
-print("ALL SMOKE TESTS PASSED")
+    def broken(_history):
+        raise OSError("disk full")
+    core.save_history = broken
+    dlg.apply()
+    core.save_history = real
+    assert css_of("Basic") == "/* mine */" and "disk full" in messages[-1]
+
+    # undo data from older versions still loads
+    core.write_json(core.backups_path(), {
+        "Basic": {"css": "old", "style": "x", "when": "2026-01-01T00:00:00"}})
+    dlg.undo_last_apply()
+    assert css_of("Basic") == "old"
+    print("apply + undo OK")
+
+    # ---- mismatch warning ----
+    theme_css = ".card { color: red } .box { margin: 0 } .cloze { color: blue }"
+    plain = {"css": WHITE, "tmpls": [{"qfmt": "{{F}}", "afmt": "<hr id=answer>box"}]}
+    boxed = {"css": WHITE, "tmpls": [{"qfmt": '<div class="box big">{{F}}</div>', "afmt": ""}]}
+    fit = core.check_fit
+    assert fit(plain, theme_css) == fit(plain, theme_css, True) == "unused"
+    assert fit(boxed, theme_css) is None
+    assert fit(plain, ".card { color: red } .night_mode img { width: 1px }") is None
+    # rules of its own would go, including for names only a script uses
+    own = {"css": theme_css + " .pick { color: red } @media print { .big { margin: 0 } }",
+           "tmpls": [{"qfmt": '<div class="box">x</div><script>el.className = "pick";</script>',
+                      "afmt": ""}]}
+    assert fit(own, theme_css) == "lost" and fit(own, theme_css, True) is None
+    own["css"] = theme_css + " .leftover { color: red }"
+    assert fit(own, theme_css) is None, "warned about rules the template never uses"
+    own["css"] = theme_css
+    assert fit(own, theme_css) is None, "warned about a style that is already on"
+
+    m = col.models.by_name("Basic")
+    m["css"] = WHITE + ".mine { color: red }"
+    m["tmpls"][0]["qfmt"] = '<p class="mine">{{Front}}</p>'
+    col.models.update_dict(m)
+    write("boxy.css", theme_css)
+    dlg.refresh()
+    pick("boxy")
+    assert dlg.misfits() == {"lost": ["Basic"], "unused": ["Basic 2"]}
+    asked = []
+
+    def click(label):
+        def fake_exec(box):
+            asked.append(box.text())
+            next(b for b in box.buttons() if b.text() == label).click()
+        dialog.QMessageBox.exec = fake_exec
+
+    before = css_of("Basic"), css_of("Basic 2"), len(core.load_history())
+    assert not dlg.warning_btn.isHidden() and "2 note types" in dlg.warning_btn.text()
+    click("Close")
+    dlg.warning_btn.click()
+    assert "Basic 2" in asked.pop()
+    click("Cancel")
+    dlg.apply()
+    assert len(asked) == 1 and "Basic 2" in asked[0]
+    assert (css_of("Basic"), css_of("Basic 2"), len(core.load_history())) == before
+    # keeping the layout only affects the note types that would lose theirs
+    click("Keep their layout")
+    dlg.apply()
+    assert ".mine" in css_of("Basic") and css_of("Basic 2") == theme_css
+    dlg.undo_last_apply()
+    assert (css_of("Basic"), css_of("Basic 2")) == before[:2], "not one undo step"
+    click("Apply anyway")
+    dlg.apply()
+    assert css_of("Basic") == css_of("Basic 2") == theme_css
+    dlg.undo_last_apply()
+    pick("nord")
+    dlg.picker.select(["Basic 2"])
+    assert dlg.warning_btn.isHidden()
+    asked.clear()
+    dlg.apply()
+    assert not asked, "nord has no layout rules, so nothing to warn about"
+    dlg.undo_last_apply()
+    print("mismatch warning OK")
+
+    # ---- files ----
+    # adding never overwrites a style with the same name; odd encodings are fine
+    src = os.path.join(tempfile.mkdtemp(), "Basic styling.css")
+    with open(src, "wb") as f:
+        f.write(".card::after { content: '\u00e9'; }".encode("cp1252"))
+    dialog.QFileDialog = types.SimpleNamespace(getOpenFileName=lambda *a: (src, ""))
+    kept = core.read_style(os.path.join(cdir, "Basic styling.css"))
+    dlg.add_custom_style()
+    assert core.read_style(os.path.join(cdir, "Basic styling.css")) == kept
+    assert dlg.current_style().name == "Basic styling (2)"
+    assert "\u00e9" in core.read_style(dlg.current_style().path)
+    # a short style isn't "applied" just because the CSS ends the same way
+    assert not core.style_is_applied("a {} .card {}", ".card {}")
+    # a note type whose name isn't a valid file name still gets captured
+    m = col.models.new("What*?")
+    col.models.add_field(m, col.models.new_field("F"))
+    tm = col.models.new_template("T")
+    tm["qfmt"], tm["afmt"] = "{{F}}", "x"
+    col.models.add_template(m, tm)
+    m["css"] = "/* odd name */"
+    col.models.add(m)
+    dlg.refresh()
+    assert "What__ styling.css" in core.load_originals()
+    print("files OK")
+
+    # ---- no styles at all ----
+    for s in core.all_styles():
+        os.remove(s.path)
+    dlg.refresh()
+    dlg.preview.render_now()
+    assert dlg.current_style() is None and not dlg.apply_btn.isEnabled()
+    dlg.done(0)
+    print("ALL SMOKE TESTS PASSED")
+
+
+if __name__ == "__main__":
+    # PyQt turns errors inside slots into aborts; report them as failures
+    sys.excepthook = lambda *e: (sys.__excepthook__(*e), os._exit(1))
+    run()
