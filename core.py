@@ -396,8 +396,11 @@ def combined_css(current, css, append):
     return css
 
 
-def apply_style(style_name, css, targets, append=False):
+def apply_style(style_name, css, targets, append=False, keep=()):
     """Apply to the target note types; returns how many were changed.
+
+    Note types named in `keep` get the style added after their current
+    styling even when the others have theirs replaced.
 
     The backup is on disk before anything changes: if saving it fails, the
     OSError propagates and no note type has been touched.
@@ -410,7 +413,7 @@ def apply_style(style_name, css, targets, append=False):
         original = models[nt].get("css", "")
         if style_is_applied(normalized(original), normalized(css)):
             continue  # already on; keep its earlier undo step intact
-        changes[nt] = combined_css(original, css, append)
+        changes[nt] = combined_css(original, css, append or nt in keep)
         step[nt] = {"css": original, "after": css_hash(changes[nt])}
     if changes:
         save_history(load_history() + [{

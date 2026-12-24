@@ -64,7 +64,10 @@ from aqt.webview import AnkiWebView
 
 from . import core
 
-VIEWS = (("gallery", "Gallery"), ("list", "List"), ("types", "Note types"))
+VIEWS = (("gallery", "Styles view"), ("types", "Note types"))
+
+EMAIL = "graves4336@fastmail.com"
+ISSUES_URL = "https://github.com/graves4336/anki-card-styler/issues"
 
 SAMPLE_QUESTION = """\
 <div class="prettify-flashcard">
@@ -79,6 +82,15 @@ SAMPLE_QUESTION = """\
 SAMPLE_ANSWER = """\
 <div class="prettify-divider prettify-divider--answer"></div>
   <div class="prettify-field prettify-field--back" id="answer"><strong>Paris</strong></div>"""
+
+# Names the note type above a card when several are previewed together. It has
+# its own colors, so it stays readable on any style.
+NOTE_TYPE_LABEL = (
+    '<div style="all: initial; display: block; text-align: center; margin: 0 0 12px;">'
+    '<span style="all: initial; display: inline-block; padding: 3px 12px;'
+    ' border-radius: 12px; background: #3f4654; color: #ffffff;'
+    ' font: 13px system-ui, sans-serif;">{}</span></div>'
+)
 
 # --------------------------------------------------------------------------
 # Look: one small set of colors per theme, used by the stylesheet and by the
@@ -111,12 +123,9 @@ QPushButton#primary { background: %(accent)s; border-color: %(accent)s;
   color: %(on_accent)s; font-weight: 600; padding: 0 18px; }
 QPushButton#primary:disabled { background: %(hover)s; border-color: %(line)s; color: %(muted)s; }
 QPushButton#icon { padding: 0; min-width: 32px; max-width: 32px; }
-QPushButton#ghost { background: transparent; border-color: transparent; }
-QPushButton#ghost:hover { background: %(hover)s; }
 QPushButton#warning { background: transparent; border-color: transparent; color: %(star)s; }
 QPushButton#warning:hover { background: %(hover)s; }
 QPushButton#warning:focus { border-color: %(accent)s; }
-QPushButton#ghost:focus { border-color: %(accent)s; }
 QFrame#segments { background: %(panel)s; border: 1px solid %(line)s; border-radius: 8px; }
 QFrame#segments QPushButton { background: transparent; border: 1px solid transparent;
   border-radius: 6px; min-height: 24px; color: %(muted)s; }
@@ -177,7 +186,7 @@ def star_icon(filled):
 
 
 # --------------------------------------------------------------------------
-# Lists: one model of styles, painted three ways
+# Lists: one model of styles, painted as tiles or as rows
 # --------------------------------------------------------------------------
 
 ITEM = Qt.ItemDataRole.UserRole
@@ -306,27 +315,21 @@ class GalleryPainter(Painter):
 class ListPainter(Painter):
     """A slim row: swatch, name, star, status."""
 
-    def __init__(self, dialog, compact=False):
-        super().__init__(dialog)
-        self.compact = compact  # a bordered chip without the status text
-
     def sizeHint(self, option, index):
         return QSize(self.tile_width, 38)
 
     def paint(self, p, option, index):
         style = index.data(ITEM)
         self.begin(p)
-        m = 3 if self.compact else 1
-        r = option.rect.adjusted(m, m, -m, -m)
-        self.frame(p, option, r, always=self.compact)
+        r = option.rect.adjusted(1, 1, -1, -1)
+        self.frame(p, option, r)
         self.swatch(p, QRect(r.x() + 9, r.center().y() - 8, 32, 17),
                     self.dialog.palette_of(style))
         name = QRect(r.x() + 50, r.y(), r.width() - 59, r.height())
-        if not self.compact:
-            label, color = self.dialog.status_of(style, short=True)
-            if label:
-                used = self.text(p, name, label, color, -1, Qt.AlignmentFlag.AlignRight)
-                name.setWidth(name.width() - used - 8)
+        label, color = self.dialog.status_of(style, short=True)
+        if label:
+            used = self.text(p, name, label, color, -1, Qt.AlignmentFlag.AlignRight)
+            name.setWidth(name.width() - used - 8)
         if style.favourite:
             self.star(p, QRectF(name.right() - 12, r.center().y() - 6, 13, 13))
             name.setWidth(name.width() - 18)
@@ -630,6 +633,8 @@ class CardPreview(QWidget):
             else:
                 css = core.combined_css(note_type["css"], css, self.append)
             text = mw.prepare_card_text_for_display(question if front else answer)
+            if len(self._names) > 1:
+                text = NOTE_TYPE_LABEL.format(html.escape(note_type["name"])) + text
             text = re.sub(r"\[\[type:[^\]]+\]\]",
                           '<center><input type="text" id="typeans" disabled></center>', text)
             self.info.setText(f"Your cards · {self._pos + 1} of {len(self._ids)}")
@@ -647,7 +652,8 @@ class CardPreview(QWidget):
         dark = json.dumps(self.dark)
         self.web.eval(
             f"document.documentElement.classList.toggle('night-mode', {dark});"
-            f"_showAnswer({json.dumps(f'<style>{css}</style>{text}')}, {json.dumps(classes)});"
+            # the question function, as the answer one scrolls down to the answer
+            f"_showQuestion({json.dumps(f'<style>{css}</style>{text}')}, '', {json.dumps(classes)});"
         )
 
     def _on_command(self, cmd):
@@ -668,7 +674,7 @@ class CardStylerDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Card Styler")
-        self.setMinimumSize(820, 560)
+        self.setMinimumSize(920, 560)
         self.setStyleSheet(QSS % theme())
         self._config = core.read_addon_config()
         self._styles = []
@@ -687,7 +693,9 @@ class CardStylerDialog(QDialog):
         lay.addLayout(self._build_top())
         body = QHBoxLayout()
         body.setSpacing(16)
-        body.addWidget(self._build_views())
+        self._build_views()
+        body.addWidget(self.types_column)
+        body.addWidget(self.styles_column)
         body.addWidget(self._build_preview(), 1)
         self._body = body
         lay.addLayout(body, 1)
@@ -695,6 +703,7 @@ class CardStylerDialog(QDialog):
         rule.setObjectName("rule")
         lay.addWidget(rule)
         lay.addLayout(self._build_bottom())
+        lay.addLayout(self._build_feedback())
         for b in self.findChildren(QPushButton):
             b.setAutoDefault(False)  # Enter in the search box must not apply
 
@@ -731,11 +740,10 @@ class CardStylerDialog(QDialog):
     def _build_views(self):
         self.gallery = ItemList(GalleryPainter(self), tile_width=145)
         self.list = ItemList(ListPainter(self))
-        self.chips = ItemList(ListPainter(self, compact=True), tile_width=165)
         self.types = ItemList(TypePainter(self))
         self.types.setModel(self.types_model)
         qconnect(self.types.selectionModel().currentChanged, self._on_type_chosen)
-        for view in (self.gallery, self.list, self.chips):
+        for view in (self.gallery, self.list):
             view.setModel(self.model)
             view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             qconnect(view.customContextMenuRequested,
@@ -743,12 +751,24 @@ class CardStylerDialog(QDialog):
         # one selection for every view
         self.selection = self.gallery.selectionModel()
         self.list.setSelectionModel(self.selection)
-        self.chips.setSelectionModel(self.selection)
         qconnect(self.selection.currentChanged, self._on_style_chosen)
         self.views = QStackedWidget()
-        for view in (self.gallery, self.list, self.types):
-            self.views.addWidget(view)
-        return self.views
+        self.views.addWidget(self.gallery)
+        self.views.addWidget(self.list)
+        self.types_column, _ = self._column("Note types", self.types)
+        self.types_column.setFixedWidth(235)
+        self.styles_column, self.styles_heading = self._column("Styles", self.views)
+
+    def _column(self, heading, widget):
+        column = QWidget()
+        lay = QVBoxLayout(column)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        label = QLabel(heading)
+        label.setObjectName("muted")
+        lay.addWidget(label)
+        lay.addWidget(widget, 1)
+        return column, label
 
     def _build_preview(self):
         panel = QWidget()
@@ -789,15 +809,12 @@ class CardStylerDialog(QDialog):
             head.addWidget(w)
         lay.addLayout(head)
         lay.addWidget(self.preview, 1)
-        self.chips.setFixedHeight(38 * 3 + 6)
-        lay.addWidget(self.chips)
         return panel
 
     def _build_bottom(self):
         row = QHBoxLayout()
         row.setSpacing(10)
         self.undo_btn = QPushButton("Undo last apply")
-        self.undo_btn.setObjectName("ghost")
         qconnect(self.undo_btn.clicked, self.undo_last_apply)
         self.targets_btn = QPushButton()
         self.targets_btn.setToolTip("Choose which note types to restyle")
@@ -825,6 +842,28 @@ class CardStylerDialog(QDialog):
         row.addWidget(self.apply_btn)
         self._update_mode_button()
         return row
+
+    def _build_feedback(self):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        label = QLabel("Found a problem or have an idea?")
+        label.setObjectName("muted")
+        self.email_btn = QPushButton("Email me")
+        self.email_btn.setToolTip(EMAIL)
+        qconnect(self.email_btn.clicked,
+                 lambda: self._open_link(f"mailto:{EMAIL}?subject=Card%20Styler", EMAIL))
+        self.github_btn = QPushButton("Post an issue on GitHub")
+        self.github_btn.setToolTip(ISSUES_URL)
+        qconnect(self.github_btn.clicked, lambda: self._open_link(ISSUES_URL, ISSUES_URL))
+        row.addWidget(label)
+        row.addWidget(self.email_btn)
+        row.addWidget(self.github_btn)
+        row.addStretch(1)
+        return row
+
+    def _open_link(self, url, address):
+        if not QDesktopServices.openUrl(QUrl(url)):
+            showWarning(f"Could not open it. The address is:\n\n{address}", parent=self)
 
     # --- what the lists show -------------------------------------------------
 
@@ -903,7 +942,7 @@ class CardStylerDialog(QDialog):
                 index = self.model.index(row)
                 self.selection.setCurrentIndex(
                     index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
-                for view in (self.gallery, self.list, self.chips):
+                for view in (self.gallery, self.list):
                     view.scrollTo(index)
                 return
 
@@ -932,13 +971,15 @@ class CardStylerDialog(QDialog):
         core.write_addon_config(self._config)
 
     def set_view(self, key):
-        self.views.setCurrentIndex([k for k, _ in VIEWS].index(key))
-        # list and note types are slim columns; the gallery gets real width
-        self._body.setStretch(0, 5 if key == "gallery" else 0)
-        self._body.setStretch(1, 4 if key == "gallery" else 1)
-        self.views.setMinimumWidth(320 if key == "gallery" else 270)
-        self.views.setMaximumWidth(16777215 if key == "gallery" else 270)
-        self.chips.setVisible(key == "types")
+        gallery, types = key == "gallery", key == "types"
+        self.views.setCurrentWidget(self.gallery if gallery else self.list)
+        self.types_column.setVisible(types)
+        self.styles_heading.setVisible(types)
+        # lists are slim columns; the gallery gets real width
+        self._body.setStretch(1, 5 if gallery else 0)
+        self._body.setStretch(2, 4 if gallery else 1)
+        self.styles_column.setMinimumWidth(320 if gallery else 250)
+        self.styles_column.setMaximumWidth(16777215 if gallery else 250)
         self.targets_btn.setVisible(key != "types")
         if key == "types":
             self._on_type_chosen()
@@ -962,7 +1003,7 @@ class CardStylerDialog(QDialog):
     def _on_shade_chosen(self, key):
         self.preview.dark = key == "dark"
         self.preview.render()
-        for view in (self.gallery, self.list, self.chips, self.types):
+        for view in (self.gallery, self.list, self.types):
             view.viewport().update()
 
     def _on_targets_changed(self):
@@ -1041,45 +1082,69 @@ class CardStylerDialog(QDialog):
         return found
 
     def _update_warning(self):
+        """The amber note beside Apply."""
         found = self.misfits()
         names = found["lost"] + found["unused"]
         if len(names) == 1 and len(names[0]) <= 24:
             label = names[0].replace("&", "&&")
         else:
-            label = f"{len(names)} note type{'s' * (len(names) != 1)}"
+            label = f"{len(names)} note types"
         self.warning_btn.setText(f"⚠  May not fit {label}")
         self.warning_btn.setVisible(bool(names))
 
-    def show_warning(self):
-        """Explain the warning, and offer the way around lost styling."""
-        found, style = self.misfits(), self.current_style()
+    def _warning_box(self, found):
+        """A message box explaining what `misfits` found, without buttons."""
+        name = self.current_style().name
         parts = []
         if found["lost"]:
             parts.append(
                 "Some layout may be lost on:\n"
                 + "\n".join(f"  •  {n}" for n in found["lost"])
                 + f"\n\nTheir current styling has rules for parts of the card that "
-                f"'{style.name}' doesn't cover. 'Add after' keeps those rules.")
+                f"'{name}' doesn't cover. When you apply, 'Keep their layout' adds "
+                f"'{name}' after those rules instead of replacing them.")
         if found["unused"]:
             parts.append(
                 "The style may only partly show on:\n"
                 + "\n".join(f"  •  {n}" for n in found["unused"])
-                + f"\n\n'{style.name}' is written for a card layout these templates "
+                + f"\n\n'{name}' is written for a card layout these templates "
                 "don't use. Colors and fonts usually still work.")
-        if not parts:
-            return
         box = QMessageBox(self)
         box.setWindowTitle("This style may not fit")
+        box.setIcon(QMessageBox.Icon.Warning)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText("\n\n\n".join(parts))
-        keep = None
-        if found["lost"]:
-            keep = box.addButton("Use Add after", QMessageBox.ButtonRole.AcceptRole)
+        return box
+
+    def show_warning(self):
+        """Details for the amber note."""
+        box = self._warning_box(self.misfits())
         box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        if keep is not None and box.clickedButton() is keep:
-            self.set_append(True)
         box.deleteLater()
+
+    def confirm_misfits(self):
+        """Warn before applying a style that may not fit.
+
+        Returns the note types whose current rules should be kept, or None
+        if the user would rather not apply.
+        """
+        found = self.misfits()
+        if not any(found.values()):
+            return []
+        box = self._warning_box(found)
+        role = QMessageBox.ButtonRole
+        keep = box.addButton("Keep their layout", role.AcceptRole) if found["lost"] else None
+        anyway = box.addButton("Apply anyway", role.AcceptRole)
+        cancel = box.addButton("Cancel", role.RejectRole)
+        box.setDefaultButton(keep or anyway)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        box.deleteLater()
+        if keep is not None and clicked is keep:
+            return found["lost"]
+        return [] if clicked is anyway else None
 
     # --- managing styles -------------------------------------------------------
 
@@ -1174,8 +1239,11 @@ class CardStylerDialog(QDialog):
         if not css.strip():
             showWarning("That style file is empty.", parent=self)
             return
+        keep = self.confirm_misfits()
+        if keep is None:
+            return
         try:
-            count = core.apply_style(style.name, css, targets, self._append)
+            count = core.apply_style(style.name, css, targets, self._append, keep)
         except Exception as e:
             showWarning(f"Could not apply the style:\n\n{e}", parent=self)
             self.refresh()
@@ -1214,7 +1282,7 @@ class CardStylerDialog(QDialog):
         self._update_usage()
         self._update_undo_button()
         self._update_header()
-        for view in (self.gallery, self.list, self.chips):
+        for view in (self.gallery, self.list):
             view.viewport().update()
 
     def done(self, result):

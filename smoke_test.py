@@ -164,7 +164,7 @@ def run():
         dlg.show()
         app.processEvents()
         assert not dlg.grab().isNull() and config.get("view", "gallery") == key
-    assert len(dlg.targets()) == 1 and dlg.chips.isVisible() and not dlg.targets_btn.isVisible()
+    assert len(dlg.targets()) == 1 and dlg.types.isVisible() and dlg.list.isVisible() and not dlg.targets_btn.isVisible()
     second = dlg.types.visualRect(dlg.types_model.index(1)).center()
     QTest.mouseClick(dlg.types.viewport(), Qt.MouseButton.LeftButton, pos=second)
     assert dlg.targets() == ["Basic 2"] and dlg.apply_btn.text() == "Apply to Basic 2"
@@ -174,10 +174,24 @@ def run():
     spot = dlg.gallery.visualRect(dlg.model.index(row)).center()
     QTest.mouseClick(dlg.gallery.viewport(), Qt.MouseButton.LeftButton, pos=spot)
     assert dlg.current_style().name == "zebra"
-    dlg.view_switch.choose("list")
     assert dlg.list.currentIndex().data() == "zebra", "views don't share the selection"
     assert dlg.targets() == ["Basic", "Basic 2"]
+    # a view saved by an earlier version that no longer exists
+    config["view"] = "list"
+    other = dialog.CardStylerDialog(mw)
+    assert other.view() == "gallery"
+    other.done(0)
     print("view switching OK")
+
+    opened = []
+    dialog.QDesktopServices = types.SimpleNamespace(
+        openUrl=lambda url: opened.append(url.toString()) or len(opened) < 3)
+    dlg.email_btn.click()
+    dlg.github_btn.click()
+    assert opened[0].startswith("mailto:graves4336@fastmail.com") and opened[1] == dialog.ISSUES_URL
+    dlg.email_btn.click()  # no mail app: show the address instead
+    assert dialog.EMAIL in messages[-1]
+    print("feedback buttons OK")
 
     # searching hides rows without losing the selected style
     dlg.search.setText("NOR")
@@ -197,6 +211,7 @@ def run():
     pv.shuffle()
     pv.render_now()
     assert "my question" in pv.web.last and pv.info.text() == "Your cards · 1 of 3"
+    assert ">Basic</span>" in pv.web.last, "note type isn't named with several selected"
     before = pv.web.last
     pv.next_btn.click()
     pv.render_now()
@@ -204,6 +219,10 @@ def run():
     dlg.picker.select(["Basic 2"])
     pv.render_now()
     assert pv.info.text() == "Sample card", "should fall back when a type has no cards"
+    dlg.picker.select(["Basic", "Basic 2"])
+    dlg.picker.select(["Basic"])
+    pv.render_now()
+    assert "my question" in pv.web.last and ">Basic</span>" not in pv.web.last
     dlg.picker.select(["Basic", "Basic 2"])
     ids = list(pv._ids)
     col.remove_notes([col.get_card(ids[0]).nid])  # a card deleted meanwhile is skipped
@@ -336,20 +355,40 @@ def run():
     dlg.refresh()
     pick("boxy")
     assert dlg.misfits() == {"lost": ["Basic"], "unused": ["Basic 2"]}
-    assert not dlg.warning_btn.isHidden() and "2 note types" in dlg.warning_btn.text()
     asked = []
 
-    def click_first(box):
-        asked.append(box.text())
-        box.buttons()[0].click()
-    dialog.QMessageBox.exec = click_first
-    dlg.show_warning()
-    assert "Basic" in asked[0] and dlg._append, "'Use Add after' did nothing"
-    assert dlg.misfits() == {"lost": [], "unused": ["Basic", "Basic 2"]}
-    dlg.set_append(False)
+    def click(label):
+        def fake_exec(box):
+            asked.append(box.text())
+            next(b for b in box.buttons() if b.text() == label).click()
+        dialog.QMessageBox.exec = fake_exec
+
+    before = css_of("Basic"), css_of("Basic 2"), len(core.load_history())
+    assert not dlg.warning_btn.isHidden() and "2 note types" in dlg.warning_btn.text()
+    click("Close")
+    dlg.warning_btn.click()
+    assert "Basic 2" in asked.pop()
+    click("Cancel")
+    dlg.apply()
+    assert len(asked) == 1 and "Basic 2" in asked[0]
+    assert (css_of("Basic"), css_of("Basic 2"), len(core.load_history())) == before
+    # keeping the layout only affects the note types that would lose theirs
+    click("Keep their layout")
+    dlg.apply()
+    assert ".mine" in css_of("Basic") and css_of("Basic 2") == theme_css
+    dlg.undo_last_apply()
+    assert (css_of("Basic"), css_of("Basic 2")) == before[:2], "not one undo step"
+    click("Apply anyway")
+    dlg.apply()
+    assert css_of("Basic") == css_of("Basic 2") == theme_css
+    dlg.undo_last_apply()
     pick("nord")
     dlg.picker.select(["Basic 2"])
-    assert dlg.warning_btn.isHidden(), "nord has no layout rules, so nothing to warn about"
+    assert dlg.warning_btn.isHidden()
+    asked.clear()
+    dlg.apply()
+    assert not asked, "nord has no layout rules, so nothing to warn about"
+    dlg.undo_last_apply()
     print("mismatch warning OK")
 
     # ---- files ----
