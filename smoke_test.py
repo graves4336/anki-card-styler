@@ -151,6 +151,7 @@ def run():
     assert names() == ["Basic 2 styling", "Basic styling"], names()
     assert all(s.original for s in core.all_styles())
     assert dlg.targets() == ["Basic", "Basic 2"], "IO type leaked, or not all by default"
+    assert not dlg.hint.isHidden(), "only originals: should say where to get styles"
     print("originals + targets OK")
 
     # ---- views ----
@@ -159,6 +160,7 @@ def run():
                       " --cloze-fg: #88c0d0 }")
     write("zebra.css", ".card { color: red; }")
     dlg.refresh()
+    assert dlg.hint.isHidden()
     for key, _label in dialog.VIEWS:
         dlg.view_switch.choose(key)
         dlg.show()
@@ -185,10 +187,13 @@ def run():
 
     opened = []
     dialog.QDesktopServices = types.SimpleNamespace(
-        openUrl=lambda url: opened.append(url.toString()) or len(opened) < 3)
+        openUrl=lambda url: opened.append(url.toString()) or len(opened) < 5)
     dlg.email_btn.click()
     dlg.github_btn.click()
     assert opened[0].startswith("mailto:graves4336@fastmail.com") and opened[1] == dialog.ISSUES_URL
+    dlg.get_btn.click()
+    dlg.add_btn.menu().actions()[2].trigger()
+    assert opened[2:] == [dialog.STYLES_URL] * 2
     dlg.email_btn.click()  # no mail app: show the address instead
     assert dialog.EMAIL in messages[-1]
     print("feedback buttons OK")
@@ -396,12 +401,28 @@ def run():
     src = os.path.join(tempfile.mkdtemp(), "Basic styling.css")
     with open(src, "wb") as f:
         f.write(".card::after { content: '\u00e9'; }".encode("cp1252"))
-    dialog.QFileDialog = types.SimpleNamespace(getOpenFileName=lambda *a: (src, ""))
+    chosen = [src]
+    dialog.QFileDialog = types.SimpleNamespace(getOpenFileNames=lambda *a: (chosen, ""))
     kept = core.read_style(os.path.join(cdir, "Basic styling.css"))
-    dlg.add_custom_style()
+    dlg.add_custom_styles()
     assert core.read_style(os.path.join(cdir, "Basic styling.css")) == kept
     assert dlg.current_style().name == "Basic styling (2)"
     assert "\u00e9" in core.read_style(dlg.current_style().path)
+    # several at once: a bad file is reported, the others are still added
+    chosen = []
+    for name, css in (("one.css", ".card { top: 1px }"), ("empty.css", " "),
+                      ("two.css", ".card { top: 2px }")):
+        chosen.append(os.path.join(os.path.dirname(src), name))
+        with open(chosen[-1], "w") as f:
+            f.write(css)
+    dlg.add_custom_styles()
+    assert {"one", "two"} <= set(names()) and "empty" not in names()
+    assert dlg.current_style().name == "one"
+    assert "Added 2 styles" in messages[-2] and "empty.css" in messages[-1]
+    count = len(names())
+    chosen = []  # cancelled
+    dlg.add_custom_styles()
+    assert len(names()) == count
     # a short style isn't "applied" just because the CSS ends the same way
     assert not core.style_is_applied("a {} .card {}", ".card {}")
     # a note type whose name isn't a valid file name still gets captured
@@ -421,6 +442,7 @@ def run():
         os.remove(s.path)
     dlg.refresh()
     dlg.preview.render_now()
+    assert not dlg.hint.isHidden()
     assert dlg.current_style() is None and not dlg.apply_btn.isEnabled()
     dlg.done(0)
     print("ALL SMOKE TESTS PASSED")

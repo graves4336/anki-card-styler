@@ -4,6 +4,7 @@
 import html
 import json
 import math
+import os
 import re
 
 from aqt import mw
@@ -68,6 +69,8 @@ VIEWS = (("gallery", "Styles view"), ("types", "Note types"))
 
 EMAIL = "graves4336@fastmail.com"
 ISSUES_URL = "https://github.com/graves4336/anki-card-styler/issues"
+STYLES_URL = "https://github.com/graves4336/anki-prettify-2.0"
+STYLES_FOLDER = "src/styles/css"  # where that repository keeps its .css files
 
 SAMPLE_QUESTION = """\
 <div class="prettify-flashcard">
@@ -136,6 +139,7 @@ QLineEdit { color: %(text)s; background: %(panel)s; border: 1px solid %(line)s;
   border-radius: 8px; padding: 0 10px; min-height: 30px; }
 QLineEdit:focus { border: 1px solid %(accent)s; }
 QListView { background: transparent; border: none; outline: none; }
+QFrame#hint { background: %(panel)s; border: 1px solid %(line)s; border-radius: 10px; }
 QFrame#preview { background: %(panel)s; border: 1px solid %(line)s; border-radius: 10px; }
 QPlainTextEdit { color: %(text)s; background: %(panel)s; border: none; }
 QFrame#rule { background: %(line)s; border: none; max-height: 1px; min-height: 1px; }
@@ -744,9 +748,16 @@ class CardStylerDialog(QDialog):
         self.search.setPlaceholderText("Search styles")
         self.search.setClearButtonEnabled(True)
         qconnect(self.search.textChanged, self._filter)
-        self.add_btn = QPushButton("+  Add style")
-        self.add_btn.setToolTip("Add a .css file to your styles")
-        qconnect(self.add_btn.clicked, self.add_custom_style)
+        self.add_btn = QPushButton("+  Add style  ▾")
+        self.add_btn.setToolTip("Add .css files, or find some to download")
+        menu = QMenu(self.add_btn)
+        qconnect(menu.addAction("Choose .css files…").triggered,
+                 lambda _=False: self.add_custom_styles())
+        menu.addSeparator()
+        action = menu.addAction(external_icon(), "Get styles from anki-prettify-2.0")
+        qconnect(action.triggered, lambda _=False: self.get_styles())
+        menu.addAction(f"The .css files are in {STYLES_FOLDER}").setEnabled(False)
+        self.add_btn.setMenu(menu)
         self.folder_btn = QPushButton("Open folder")
         self.folder_btn.setToolTip("Open the folder your styles are kept in")
         qconnect(self.folder_btn.clicked, self.open_styles_folder)
@@ -777,6 +788,28 @@ class CardStylerDialog(QDialog):
         self.types_column, _ = self._column("Note types", self.types)
         self.types_column.setFixedWidth(235)
         self.styles_column, self.styles_heading = self._column("Styles", self.views)
+        self.hint = self._build_hint()
+        self.styles_column.layout().addWidget(self.hint)
+
+    def _build_hint(self):
+        """Points people who only have their original stylings to some more."""
+        hint = QFrame()
+        hint.setObjectName("hint")
+        lay = QVBoxLayout(hint)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+        label = QLabel("Want more styles? Download some from anki-prettify-2.0 on GitHub, "
+                       f"in the {STYLES_FOLDER} folder. Then click Add style.")
+        label.setWordWrap(True)
+        self.get_btn = QPushButton("Get styles")
+        self.get_btn.setToolTip(f"Opens your browser: {STYLES_URL}")
+        self._mark_external(self.get_btn)
+        qconnect(self.get_btn.clicked, lambda: self.get_styles())
+        lay.addWidget(label)
+        # absolute, as the button's own layout runs right to left
+        lay.addWidget(self.get_btn, 0,
+                      Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute)
+        return hint
 
     def _column(self, heading, widget):
         column = QWidget()
@@ -876,12 +909,18 @@ class CardStylerDialog(QDialog):
         qconnect(self.github_btn.clicked, lambda: self._open_link(ISSUES_URL, ISSUES_URL))
         row.addWidget(label)
         for b in (self.email_btn, self.github_btn):
-            b.setIcon(external_icon())
-            b.setIconSize(QSize(18, 13))
-            b.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # icon after the text
+            self._mark_external(b)
             row.addWidget(b)
         row.addStretch(1)
         return row
+
+    def _mark_external(self, button):
+        button.setIcon(external_icon())
+        button.setIconSize(QSize(18, 13))
+        button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # icon after the text
+
+    def get_styles(self):
+        self._open_link(STYLES_URL, STYLES_URL)
 
     def _open_link(self, url, address):
         if not QDesktopServices.openUrl(QUrl(url)):
@@ -912,6 +951,7 @@ class CardStylerDialog(QDialog):
         """Re-read styles and note types, keeping the current picks."""
         core.sync_current_styles()  # save originals before anything can change them
         self._styles = core.all_styles()
+        self.hint.setVisible(all(s.original for s in self._styles))
         paths = {s.path for s in self._styles}
         if self._selected not in paths:
             last = self._config.get("last_style", "")
@@ -1240,11 +1280,24 @@ class CardStylerDialog(QDialog):
         if askUser(msg, parent=self, defaultno=True, title="Delete style"):
             self._change(lambda: core.delete_style(style))
 
-    def add_custom_style(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Add a style", "", "Stylesheets (*.css)")
-        if path:
+    def add_custom_styles(self):
+        """Add one or more files; one that can't be used doesn't stop the rest."""
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add styles", "", "Stylesheets (*.css)")
+        if not paths:
+            return
+        added, problems = [], []
+        for path in paths:
+            try:
+                added.append(core.add_style(path))
+            except (OSError, ValueError) as e:
+                problems.append(f"{os.path.basename(path)}: {e}")
+        if added:
+            self._selected = added[0]
             self.search.clear()
-            self._change(lambda: core.add_style(path))
+            self.refresh()
+            tooltip(f"Added {len(added)} style{'s' * (len(added) != 1)}.", parent=self)
+        if problems:
+            showWarning("Could not add:\n\n" + "\n".join(problems), parent=self)
 
     def open_styles_folder(self):
         d = core.custom_style_dir()
