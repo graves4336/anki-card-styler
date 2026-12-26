@@ -11,7 +11,7 @@ Restyle your Anki cards: pick a `.css` style, preview it on your own cards, and 
 1. In Anki, open **Tools → Card Styler…**
 
    ![Card Styler in Anki's Tools menu](images/open.png)
-2. Click **+ Add style** to add a `.css` file. No themes are included, but your current stylings are saved for you as **Original**.
+2. Click **+ Add style** to add one or more `.css` files. You can download some from [anki-prettify-2.0](https://github.com/graves4336/anki-prettify-2.0), in its [`src/styles/css`](https://github.com/graves4336/anki-prettify-2.0/tree/main/src/styles/css) folder. Your current stylings are already saved as **Original**.
 3. Pick a style and check the preview. **Shuffle** shows more of your cards.
 4. Choose the note types at the bottom, then click **Apply**.
 
